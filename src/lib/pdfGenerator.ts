@@ -69,11 +69,13 @@ export const generateInvoicePDF = (
     body: tableData,
     foot: [["", "", "", "Total", formatNumber(totalAmount)]],
     theme: "grid",
-    headStyles: { fillColor: [41, 98, 255] },
+    headStyles: { fillColor: [41, 98, 255], halign: 'center' },
+    bodyStyles: { halign: 'center' },
     footStyles: {
       fillColor: [240, 240, 240],
       textColor: [0, 0, 0],
       fontStyle: "bold",
+      halign: 'center'
     },
   });
 
@@ -205,7 +207,8 @@ export const generateComprehensiveReportPDF = (
     ],
     body: tableData,
     theme: "grid",
-    headStyles: { fillColor: [41, 98, 255] },
+    headStyles: { fillColor: [41, 98, 255], halign: 'center' },
+    bodyStyles: { halign: 'center' },
     footStyles: {
       fillColor: [240, 240, 240],
       textColor: [0, 0, 0],
@@ -272,7 +275,8 @@ export const generateComprehensiveReportPDF = (
         ? billsData
         : [["No billing periods found", "", "", ""]],
     theme: "grid",
-    headStyles: { fillColor: [41, 98, 255] },
+    headStyles: { fillColor: [41, 98, 255], halign: 'center' },
+    bodyStyles: { halign: 'center' }
   });
 
   // Table 2: Recent Transactions
@@ -295,7 +299,71 @@ export const generateComprehensiveReportPDF = (
     body:
       txData.length > 0 ? txData : [["No recent transactions", "", "", "", ""]],
     theme: "grid",
-    headStyles: { fillColor: [100, 116, 139] }, // Gray header
+    headStyles: { fillColor: [100, 116, 139], halign: 'center' },
+    bodyStyles: { halign: 'center' }
+  });
+
+  return doc;
+};
+
+// Date-wise Report PDF
+export const generateDateWiseReportPDF = (
+  groupedData: any[],
+  settings: InvoiceSettings,
+  fromDate: string,
+  toDate: string,
+  clientName: string | null
+) => {
+  const doc = new jsPDF();
+
+  doc.setFontSize(18);
+  doc.setTextColor(41, 98, 255);
+  doc.text("Date-wise Trip Report", 14, 20);
+
+  doc.setFontSize(12);
+  doc.setTextColor(0, 0, 0);
+  doc.text(settings.companyName, 14, 28);
+
+  doc.setFontSize(10);
+  doc.setTextColor(100, 100, 100);
+  doc.text(`Period: ${format(new Date(fromDate), 'dd MMM yyyy')} to ${format(new Date(toDate), 'dd MMM yyyy')}`, 14, 35);
+  if (clientName) {
+    doc.text(`Client: ${clientName}`, 14, 40);
+  }
+
+  const head = clientName 
+    ? [["Date", "Driver", "Type", "Trips", "Rate (Rs)", "Total Amount (Rs)"]]
+    : [["Date", "Client", "Driver", "Type", "Trips", "Rate (Rs)", "Total (Rs)"]];
+
+  const body = groupedData.map(g => {
+    if (clientName) {
+      return [g.date, g.driverName, g.type, g.count.toString(), formatNumber(g.rate), formatNumber(g.total)];
+    } else {
+      return [g.date, g.clientName, g.driverName, g.type, g.count.toString(), formatNumber(g.rate), formatNumber(g.total)];
+    }
+  });
+
+  const totalTrips = groupedData.reduce((sum, g) => sum + g.count, 0);
+  const grandTotal = groupedData.reduce((sum, g) => sum + g.total, 0);
+
+  const foot = clientName
+    ? [["TOTAL", "", "", totalTrips.toString(), "", formatNumber(grandTotal)]]
+    : [["TOTAL", "", "", "", totalTrips.toString(), "", formatNumber(grandTotal)]];
+
+  autoTable(doc, {
+    startY: 45,
+    head: head,
+    body: body,
+    foot: foot,
+    theme: "grid",
+    headStyles: { fillColor: [41, 98, 255], halign: 'center' },
+    bodyStyles: { halign: 'center' },
+    footStyles: {
+      fillColor: [240, 240, 240],
+      textColor: [0, 0, 0],
+      fontStyle: "bold",
+      halign: 'center'
+    },
   });
 
   return doc;

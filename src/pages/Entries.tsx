@@ -5,14 +5,19 @@ import { Plus, Mic, MicOff, Trash2, Layers, Activity, HelpCircle, Keyboard, Filt
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { format, parseISO, isWithinInterval, startOfDay, endOfDay } from 'date-fns';
+import { format, parseISO, isWithinInterval, startOfDay, endOfDay, differenceInDays, addDays } from 'date-fns';
 
 const entrySchema = z.object({
   clientId: z.string().min(1, 'Client is required'),
   driverId: z.string().min(1, 'Driver is required'),
   type: z.string().min(1, 'Tanker type is required'),
-  date: z.string(),
-  count: z.number().min(1).max(50).default(1),
+  date: z.string(), // Used for single entry
+  count: z.number().min(1).max(50).default(1), // Used for single day bulk
+  
+  // Advanced Bulk Fields
+  bulkFromDate: z.string().optional(),
+  bulkToDate: z.string().optional(),
+  bulkTripsArray: z.string().optional(),
 });
 
 type EntryForm = z.infer<typeof entrySchema>;
@@ -25,7 +30,10 @@ interface IWindow extends Window {
 export const Entries = () => {
   const { clients, drivers, entries, tankerSizes, addEntry, addBulkEntries, deleteEntry } = useStore();
   const [isListening, setIsListening] = useState(false);
-  const [isBulkMode, setIsBulkMode] = useState(false);
+  
+  // Entry Mode State
+  const [entryMode, setEntryMode] = useState<'single' | 'bulk-single-day' | 'bulk-multi-day'>('single');
+  
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [manualCommand, setManualCommand] = useState('');
   const [voiceFeedback, setVoiceFeedback] = useState<{type: 'success' | 'error' | 'info', msg: string} | null>(null);
@@ -47,12 +55,14 @@ export const Entries = () => {
     resolver: zodResolver(entrySchema),
     defaultValues: {
       date: new Date().toISOString().split('T')[0],
+      bulkFromDate: new Date().toISOString().split('T')[0],
+      bulkToDate: new Date().toISOString().split('T')[0],
       type: defaultType,
-      count: 1
+      count: 1,
+      bulkTripsArray: ''
     }
   });
 
-  // Ensure default type is set if tankerSizes load late
   useEffect(() => {
     if (!watch('type') && tankerSizes.length > 0) {
       setValue('type', tankerSizes[0].name);
@@ -88,7 +98,60 @@ export const Entries = () => {
   const onSubmit = (data: EntryForm) => {
     const entryPrice = getPriceForEntry(data.clientId, data.type);
 
-    if (data.count > 1) {
+    if (entryMode === 'bulk-multi-day') {
+      if (!data.bulkFromDate || !data.bulkToDate || !data.bulkTripsArray) {
+        alert("Please fill all date range and trip array fields.");
+        return;
+      }
+
+      const startDate = parseISO(data.bulkFromDate);
+      const endDate = parseISO(data.bulkToDate);
+      const daysDiff = differenceInDays(endDate, startDate) + 1;
+
+      if (daysDiff <= 0) {
+        alert("To Date must be after From Date.");
+        return;
+      }
+
+      const countsArray = data.bulkTripsArray.split(',').map(s => parseInt(s.trim()) || 0);
+
+      if (countsArray.length > 1 && countsArray.length !== daysDiff) {
+        alert(`You selected a range of ${daysDiff} days, but provided ${countsArray.length} values. Please provide exactly 1 value (applied to all days) or exactly ${daysDiff} comma-separated values.`);
+        return;
+      }
+
+      const newEntries = [];
+      let totalTrips = 0;
+
+      for (let i = 0; i < daysDiff; i++) {
+        const currentDate = addDays(startDate, i);
+        const countForDay = countsArray.length === 1 ? countsArray[0] : countsArray[i];
+        
+        if (countForDay > 0) {
+          const times = generateDistributedTimes(currentDate, countForDay);
+          times.forEach(time => {
+            newEntries.push({
+              id: generateId(),
+              clientId: data.clientId,
+              driverId: data.driverId,
+              type: data.type,
+              price: entryPrice,
+              date: time.toISOString()
+            });
+          });
+          totalTrips += countForDay;
+        }
+      }
+
+      if (newEntries.length > 0) {
+        addBulkEntries(newEntries);
+        setVoiceFeedback({ type: 'success', msg: `Added ${totalTrips} entries across ${daysDiff} days.` });
+      } else {
+        alert("No valid trips to add.");
+        return;
+      }
+
+    } else if (entryMode === 'bulk-single-day' && data.count > 1) {
       const newEntries = [];
       const baseDate = new Date(data.date);
       const times = generateDistributedTimes(baseDate, data.count);
@@ -107,6 +170,7 @@ export const Entries = () => {
       addBulkEntries(newEntries);
       setVoiceFeedback({ type: 'success', msg: `Added ${data.count} entries for ${format(baseDate, 'dd MMM')}` });
     } else {
+      // Single Entry
       const now = new Date();
       const entryDate = new Date(data.date);
       if (entryDate.toDateString() === now.toDateString()) {
@@ -115,12 +179,11 @@ export const Entries = () => {
          entryDate.setHours(12, 0);
       }
 
-      // Remove 'count' from the payload to match the database schema
-      const { count, ...entryData } = data;
-
       addEntry({
         id: generateId(),
-        ...entryData,
+        clientId: data.clientId,
+        driverId: data.driverId,
+        type: data.type,
         date: entryDate.toISOString(),
         price: entryPrice
       });
@@ -129,10 +192,13 @@ export const Entries = () => {
 
     reset({
       date: new Date().toISOString().split('T')[0],
+      bulkFromDate: new Date().toISOString().split('T')[0],
+      bulkToDate: new Date().toISOString().split('T')[0],
       type: defaultType,
       clientId: '',
       driverId: '',
-      count: 1
+      count: 1,
+      bulkTripsArray: ''
     });
   };
 
@@ -140,14 +206,12 @@ export const Entries = () => {
     const lower = transcript.toLowerCase();
     setVoiceTranscript(lower);
 
-    // 1. Identify Client
     const matchedClient = clients.find(c => lower.includes(c.name.toLowerCase()));
     if (!matchedClient) {
       setVoiceFeedback({ type: 'error', msg: "Client not found. Please say the client name clearly." });
       return;
     }
 
-    // 2. Identify Driver
     const clientDrivers = drivers.filter(d => d.clientId === matchedClient.id);
     let matchedDriver = clientDrivers.find(d => lower.includes(d.name.toLowerCase()));
     if (!matchedDriver && clientDrivers.length > 0) matchedDriver = clientDrivers[0];
@@ -157,7 +221,6 @@ export const Entries = () => {
       return;
     }
 
-    // 3. Identify Tanker Type (Dynamic)
     let type = defaultType;
     for (const size of tankerSizes) {
       if (lower.includes(size.name.toLowerCase()) || lower.includes(size.name.replace(/\D/g,''))) {
@@ -166,7 +229,6 @@ export const Entries = () => {
       }
     }
 
-    // 4. Identify Month
     const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
     const currentMonthIdx = new Date().getMonth();
     let monthIdx = currentMonthIdx;
@@ -175,8 +237,6 @@ export const Entries = () => {
     if (foundMonth !== -1) monthIdx = foundMonth;
 
     const year = new Date().getFullYear();
-
-    // 5. Complex Parsing
     const dailyPattern = /(\d{1,2})\s*(?:ko|date|tarikh|trip|trips|entry|entries)\s*(\d{1,2})/g;
     let match;
     const bulkData: { day: number, count: number }[] = [];
@@ -289,6 +349,12 @@ export const Entries = () => {
     setManualCommand('');
   };
 
+  const handleDeleteEntry = (id: string) => {
+    if (window.confirm("Are you sure you want to delete this trip entry?")) {
+      deleteEntry(id);
+    }
+  };
+
   const clearFilters = () => {
     setFilterFrom('');
     setFilterTo('');
@@ -332,7 +398,7 @@ export const Entries = () => {
           <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 sticky top-6">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-lg font-bold text-gray-800">
-                {isBulkMode ? 'Bulk Entry' : 'New Entry'}
+                {entryMode === 'single' ? 'New Entry' : 'Bulk Entry'}
               </h2>
               <div className="flex gap-2">
                 <button 
@@ -350,13 +416,6 @@ export const Entries = () => {
                   <HelpCircle className="w-5 h-5" />
                 </button>
                 <button 
-                  onClick={() => setIsBulkMode(!isBulkMode)}
-                  className={`p-2 rounded-lg transition-colors ${isBulkMode ? 'bg-blue-100 text-blue-600' : 'bg-gray-100 text-gray-600'}`}
-                  title="Toggle Bulk Mode"
-                >
-                  <Layers className="w-5 h-5" />
-                </button>
-                <button 
                   onClick={toggleVoiceInput}
                   className={`p-2 rounded-full transition-colors relative ${isListening ? 'bg-red-100 text-red-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                   title="Start Voice Input"
@@ -365,6 +424,31 @@ export const Entries = () => {
                   {isListening && <span className="absolute -top-1 -right-1 w-3 h-3 bg-red-500 rounded-full animate-ping"></span>}
                 </button>
               </div>
+            </div>
+
+            {/* Entry Mode Selector */}
+            <div className="flex bg-gray-100 p-1 rounded-lg mb-4">
+              <button 
+                type="button"
+                onClick={() => setEntryMode('single')}
+                className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-colors ${entryMode === 'single' ? 'bg-white shadow text-blue-600' : 'text-gray-600'}`}
+              >
+                Single
+              </button>
+              <button 
+                type="button"
+                onClick={() => setEntryMode('bulk-single-day')}
+                className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-colors ${entryMode === 'bulk-single-day' ? 'bg-white shadow text-blue-600' : 'text-gray-600'}`}
+              >
+                Bulk (1 Day)
+              </button>
+              <button 
+                type="button"
+                onClick={() => setEntryMode('bulk-multi-day')}
+                className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-colors ${entryMode === 'bulk-multi-day' ? 'bg-white shadow text-blue-600' : 'text-gray-600'}`}
+              >
+                Bulk (Range)
+              </button>
             </div>
 
             {showHelp && (
@@ -412,10 +496,25 @@ export const Entries = () => {
             )}
 
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Date</label>
-                <input type="date" {...register('date')} className="w-full p-2 border rounded-lg" />
-              </div>
+              
+              {/* Date Inputs Based on Mode */}
+              {entryMode === 'bulk-multi-day' ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">From Date</label>
+                    <input type="date" {...register('bulkFromDate')} className="w-full p-2 border rounded-lg text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">To Date</label>
+                    <input type="date" {...register('bulkToDate')} className="w-full p-2 border rounded-lg text-sm" />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Date</label>
+                  <input type="date" {...register('date')} className="w-full p-2 border rounded-lg" />
+                </div>
+              )}
 
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Client</label>
@@ -452,7 +551,8 @@ export const Entries = () => {
                 {errors.type && <p className="text-red-500 text-xs mt-1">{errors.type.message}</p>}
               </div>
 
-              {isBulkMode && (
+              {/* Bulk Inputs */}
+              {entryMode === 'bulk-single-day' && (
                 <div className="bg-blue-50 p-4 rounded-lg border border-blue-100">
                   <label className="block text-sm font-medium text-blue-800 mb-1">Number of Trips</label>
                   <input 
@@ -468,8 +568,23 @@ export const Entries = () => {
                 </div>
               )}
 
+              {entryMode === 'bulk-multi-day' && (
+                <div className="bg-blue-50 p-4 rounded-lg border border-blue-100">
+                  <label className="block text-sm font-medium text-blue-800 mb-1">Trips per Day (Comma Separated)</label>
+                  <input 
+                    type="text" 
+                    {...register('bulkTripsArray')} 
+                    className="w-full p-2 border rounded-lg" 
+                    placeholder="e.g. 5, 4, 3, 6, 8"
+                  />
+                  <p className="text-xs text-blue-600 mt-2">
+                    Enter a single number (e.g. "5" for 5 trips every day) OR comma-separated numbers matching the selected days.
+                  </p>
+                </div>
+              )}
+
               <button type="submit" className="w-full py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium flex justify-center items-center gap-2">
-                <Plus className="w-5 h-5" /> {isBulkMode ? 'Generate Bulk Entries' : 'Add Entry'}
+                <Plus className="w-5 h-5" /> {entryMode !== 'single' ? 'Generate Bulk Entries' : 'Add Entry'}
               </button>
             </form>
           </div>
@@ -556,7 +671,7 @@ export const Entries = () => {
                         </td>
                         <td className="px-6 py-3 font-medium text-gray-900">{formatCurrency(entry.price)}</td>
                         <td className="px-6 py-3">
-                          <button onClick={() => deleteEntry(entry.id)} className="text-gray-400 hover:text-red-500">
+                          <button onClick={() => handleDeleteEntry(entry.id)} className="text-gray-400 hover:text-red-500" title="Delete Entry">
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </td>

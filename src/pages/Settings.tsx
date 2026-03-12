@@ -27,6 +27,12 @@ export const Settings = () => {
     setNewSizePrice('');
   };
 
+  const handleDeleteTankerSize = (id: string, name: string) => {
+    if (window.confirm(`Are you sure you want to delete the tanker size "${name}"?`)) {
+      deleteTankerSize(id);
+    }
+  };
+
   const onInvSubmit = (data: any) => {
     updateInvoiceSettings({
       ...data,
@@ -61,7 +67,7 @@ export const Settings = () => {
                 </div>
                 {tankerSizes.length > 1 && (
                   <button 
-                    onClick={() => deleteTankerSize(size.id)}
+                    onClick={() => handleDeleteTankerSize(size.id, size.name)}
                     className="text-gray-400 hover:text-red-500 transition-colors"
                     title="Delete Tanker Size"
                   >

@@ -24,10 +24,12 @@ type ClientForm = z.infer<typeof clientSchema>;
 type DriverForm = z.infer<typeof driverSchema>;
 
 export const Clients = () => {
-  const { clients, drivers, tankerSizes, addClient, updateClient, deleteClient, addDriver, deleteDriver } = useStore();
+  const { clients, drivers, tankerSizes, addClient, updateClient, deleteClient, addDriver, updateDriver, deleteDriver } = useStore();
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);
   const [editingClientId, setEditingClientId] = useState<string | null>(null);
+  
   const [isDriverModalOpen, setIsDriverModalOpen] = useState(false);
+  const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
 
   const { register: registerClient, handleSubmit: handleSubmitClient, reset: resetClient, formState: { errors: clientErrors } } = useForm<ClientForm>({
     resolver: zodResolver(clientSchema),
@@ -62,8 +64,31 @@ export const Clients = () => {
     setIsClientModalOpen(true);
   };
 
+  const handleDeleteClient = (id: string, name: string) => {
+    if (window.confirm(`Are you sure you want to permanently delete the client "${name}"?\n\nThis action cannot be undone.`)) {
+      deleteClient(id);
+    }
+  };
+
+  const openAddDriverModal = () => {
+    setEditingDriverId(null);
+    resetDriver({ name: '', clientId: '' });
+    setIsDriverModalOpen(true);
+  };
+
+  const openEditDriverModal = (driver: any) => {
+    setEditingDriverId(driver.id);
+    resetDriver({ name: driver.name, clientId: driver.clientId });
+    setIsDriverModalOpen(true);
+  };
+
+  const handleDeleteDriver = (id: string, name: string) => {
+    if (window.confirm(`Are you sure you want to remove the driver "${name}"?`)) {
+      deleteDriver(id);
+    }
+  };
+
   const onClientSubmit = (data: ClientForm) => {
-    // Clean up empty custom pricing fields
     const cleanedPricing: Record<string, number> = {};
     if (data.customPricing) {
       Object.entries(data.customPricing).forEach(([key, val]) => {
@@ -95,12 +120,17 @@ export const Clients = () => {
   };
 
   const onDriverSubmit = (data: DriverForm) => {
-    addDriver({
-      id: generateId(),
-      ...data
-    });
+    if (editingDriverId) {
+      updateDriver(editingDriverId, data);
+    } else {
+      addDriver({
+        id: generateId(),
+        ...data
+      });
+    }
     resetDriver();
     setIsDriverModalOpen(false);
+    setEditingDriverId(null);
   };
 
   return (
@@ -112,7 +142,7 @@ export const Clients = () => {
         </div>
         <div className="flex flex-wrap gap-3 w-full md:w-auto">
           <button 
-            onClick={() => setIsDriverModalOpen(true)}
+            onClick={openAddDriverModal}
             className="flex-1 md:flex-none px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 flex items-center justify-center gap-2"
           >
             <Plus className="w-4 h-4" /> Add Driver
@@ -145,7 +175,7 @@ export const Clients = () => {
                   <Edit2 className="w-4 h-4" />
                 </button>
                 <button 
-                  onClick={() => deleteClient(client.id)}
+                  onClick={() => handleDeleteClient(client.id, client.name)}
                   className="text-gray-400 hover:text-red-500 transition-colors"
                   title="Delete Client"
                 >
@@ -161,7 +191,6 @@ export const Clients = () => {
                     <span className="font-medium">{client.invoiceFrequency} Billing</span>
                  </div>
                  
-                 {/* Custom Pricing Display */}
                  {client.customPricing && Object.keys(client.customPricing).length > 0 && (
                    <div className="flex items-start gap-2 text-xs text-green-700 bg-green-50 p-2 rounded-lg mt-2">
                       <IndianRupee className="w-3 h-3 mt-0.5" />
@@ -196,12 +225,22 @@ export const Clients = () => {
                         <User className="w-3 h-3 text-gray-400" />
                         <span>{driver.name}</span>
                       </div>
-                      <button 
-                        onClick={() => deleteDriver(driver.id)}
-                        className="text-gray-400 hover:text-red-500"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button 
+                          onClick={() => openEditDriverModal(driver)}
+                          className="text-gray-400 hover:text-blue-600"
+                          title="Edit Driver"
+                        >
+                          <Edit2 className="w-3 h-3" />
+                        </button>
+                        <button 
+                          onClick={() => handleDeleteDriver(driver.id, driver.name)}
+                          className="text-gray-400 hover:text-red-500"
+                          title="Delete Driver"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                   {drivers.filter(d => d.clientId === client.id).length === 0 && (
@@ -216,10 +255,10 @@ export const Clients = () => {
 
       {/* Add/Edit Client Modal */}
       {isClientModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold mb-4">{editingClientId ? 'Edit Client' : 'Add New Client'}</h3>
-            <form onSubmit={handleSubmitClient(onClientSubmit)} className="space-y-4">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 sm:p-6">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 max-h-[100dvh] sm:max-h-[90vh] overflow-y-auto flex flex-col">
+            <h3 className="text-xl font-bold mb-4 shrink-0">{editingClientId ? 'Edit Client' : 'Add New Client'}</h3>
+            <form onSubmit={handleSubmitClient(onClientSubmit)} className="space-y-4 flex-1 overflow-y-auto pr-1">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Client Name</label>
                 <input {...registerClient('name')} className="w-full p-2 border rounded-lg" placeholder="e.g. Hemu" />
@@ -266,7 +305,7 @@ export const Clients = () => {
                 <label className="block text-sm font-medium text-gray-700 mb-1">Address (Optional)</label>
                 <textarea {...registerClient('address')} className="w-full p-2 border rounded-lg" placeholder="Delivery Address" />
               </div>
-              <div className="flex justify-end gap-3 mt-6 pt-4 border-t">
+              <div className="flex justify-end gap-3 mt-6 pt-4 border-t shrink-0">
                 <button type="button" onClick={() => setIsClientModalOpen(false)} className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">
                   {editingClientId ? 'Update Client' : 'Save Client'}
@@ -277,12 +316,12 @@ export const Clients = () => {
         </div>
       )}
 
-      {/* Add Driver Modal */}
+      {/* Add/Edit Driver Modal */}
       {isDriverModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-md w-full p-6">
-            <h3 className="text-xl font-bold mb-4">Add New Driver</h3>
-            <form onSubmit={handleSubmitDriver(onDriverSubmit)} className="space-y-4">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 sm:p-6">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 max-h-[100dvh] sm:max-h-[90vh] overflow-y-auto flex flex-col">
+            <h3 className="text-xl font-bold mb-4 shrink-0">{editingDriverId ? 'Edit Driver' : 'Add New Driver'}</h3>
+            <form onSubmit={handleSubmitDriver(onDriverSubmit)} className="space-y-4 flex-1 overflow-y-auto pr-1">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Select Client</label>
                 <select {...registerDriver('clientId')} className="w-full p-2 border rounded-lg">
@@ -296,9 +335,11 @@ export const Clients = () => {
                 <input {...registerDriver('name')} className="w-full p-2 border rounded-lg" placeholder="e.g. Suresh" />
                 {driverErrors.name && <p className="text-red-500 text-xs mt-1">{driverErrors.name.message}</p>}
               </div>
-              <div className="flex justify-end gap-3 mt-6">
+              <div className="flex justify-end gap-3 mt-6 pt-4 shrink-0">
                 <button type="button" onClick={() => setIsDriverModalOpen(false)} className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Save Driver</button>
+                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">
+                  {editingDriverId ? 'Update Driver' : 'Save Driver'}
+                </button>
               </div>
             </form>
           </div>

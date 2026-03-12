@@ -50,11 +50,17 @@ export const Payments = () => {
     setIsModalOpen(false);
   };
 
+  const handleDeletePayment = (id: string, amount: number) => {
+    if (window.confirm(`Are you sure you want to delete this payment of Rs. ${amount}?`)) {
+      deletePayment(id);
+    }
+  };
+
   const filteredPayments = filterClient 
     ? payments.filter(p => p.clientId === filterClient)
     : payments;
 
-  // --- Billing History Logic (For the unified report) ---
+  // --- Billing History Logic ---
   const billingHistory = useMemo(() => {
     if (!reportClient) return null;
     const client = clients.find(c => c.id === reportClient);
@@ -133,7 +139,10 @@ export const Payments = () => {
     const doc = generateComprehensiveReportPDF(
       client, entries, payments, reportFrom, reportTo, billingHistory, recentTx, invoiceSettings
     );
-    doc.save(`Financial_Report_${client.name}_${reportFrom}_to_${reportTo}.pdf`);
+    
+    const safeName = client.name.replace(/[^a-zA-Z0-9]/g, '');
+    const fileName = `${safeName}_FinancialReport_${format(parseISO(reportFrom), 'dd-MM-yy')}to${format(parseISO(reportTo), 'dd-MM-yy')}.pdf`;
+    doc.save(fileName);
   };
 
   const handleEmailReport = () => {
@@ -143,7 +152,7 @@ export const Payments = () => {
     handleDownloadReport(); // Auto download to attach
     
     const subject = encodeURIComponent(`Comprehensive Financial Report: ${client.name}`);
-    const body = encodeURIComponent(`Dear ${client.name},\n\nPlease find attached your comprehensive financial report including your account statement (${format(new Date(reportFrom), 'dd MMM')} to ${format(new Date(reportTo), 'dd MMM')}) and overall billing summary.\n\nTotal Pending: ${formatCurrency(billingHistory.totalPending)}\n\nRegards,\n${invoiceSettings.companyName}`);
+    const body = encodeURIComponent(`Dear ${client.name},\n\nPlease find attached your comprehensive financial report including your account statement (${format(new Date(reportFrom), 'dd MMM')} to ${format(new Date(reportTo), 'dd MMM')}) and overall billing summary.\n\nTotal Pending: ${formatCurrency(billingHistory.totalPending)}\n\n(Note: Please attach the downloaded PDF file manually before sending this email.)\n\nRegards,\n${invoiceSettings.companyName}`);
     const cc = invoiceSettings.ccEmails ? `&cc=${encodeURIComponent(invoiceSettings.ccEmails)}` : '';
     window.open(`mailto:${client.email}?subject=${subject}&body=${body}${cc}`, '_blank');
   };
@@ -337,7 +346,7 @@ export const Payments = () => {
                     <td className="px-6 py-3 text-gray-600">{payment.receiverName}</td>
                     <td className="px-6 py-3 font-bold text-green-600">+{formatCurrency(payment.amount)}</td>
                     <td className="px-6 py-3">
-                      <button onClick={() => deletePayment(payment.id)} className="text-gray-400 hover:text-red-500">
+                      <button onClick={() => handleDeletePayment(payment.id, payment.amount)} className="text-gray-400 hover:text-red-500" title="Delete Payment">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </td>
@@ -354,10 +363,10 @@ export const Payments = () => {
 
       {/* Add Payment Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold mb-4">Record Payment</h3>
-            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 sm:p-6">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 max-h-[100dvh] sm:max-h-[90vh] overflow-y-auto flex flex-col">
+            <h3 className="text-xl font-bold mb-4 shrink-0">Record Payment</h3>
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 flex-1 overflow-y-auto pr-1">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Client</label>
                 <select {...register('clientId')} className="w-full p-2 border rounded-lg">
@@ -386,7 +395,6 @@ export const Payments = () => {
                 </div>
               </div>
 
-              {/* Conditional Cheque Fields */}
               {paymentMode === 'Cheque' && (
                 <div className="grid grid-cols-2 gap-4 bg-gray-50 p-3 rounded-lg border border-gray-200">
                   <div className="col-span-2">
@@ -408,7 +416,7 @@ export const Payments = () => {
                 <input {...register('receiverName')} className="w-full p-2 border rounded-lg" placeholder="e.g. Manager" />
                 {errors.receiverName && <p className="text-red-500 text-xs mt-1">{errors.receiverName.message}</p>}
               </div>
-              <div className="flex justify-end gap-3 mt-6">
+              <div className="flex justify-end gap-3 mt-6 pt-4 shrink-0">
                 <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Save Payment</button>
               </div>
