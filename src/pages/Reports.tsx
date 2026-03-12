@@ -3,7 +3,7 @@ import { useStore } from '../store/useStore';
 import { formatCurrency } from '../lib/utils';
 import { FileDown, Send, MessageCircle, Mail, FileText, Calendar } from 'lucide-react';
 import { format, isSameDay, parseISO, isWithinInterval, startOfDay, endOfDay } from 'date-fns';
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx-js-style';
 import { generateInvoicePDF } from '../lib/pdfGenerator';
 
 export const Reports = () => {
@@ -69,19 +69,117 @@ export const Reports = () => {
     if (!client) return;
     const clientEntries = getClientRangeData(clientId);
 
-    const data = clientEntries.map(e => ({
-      Date: format(parseISO(e.date), 'dd-MM-yyyy'),
-      Time: format(parseISO(e.date), 'hh:mm a'),
-      Driver: drivers.find(d => d.id === e.driverId)?.name || 'Unknown',
-      Type: e.type,
-      Amount: e.price
-    }));
-
-    const totalAmount = data.reduce((sum, item) => sum + item.Amount, 0);
-    data.push({ Date: 'TOTAL', Time: '', Driver: '', Type: '', Amount: totalAmount });
-
-    const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
+
+    // 1. Define Data Rows
+    const titleRow = [`INVOICE - ${client.name.toUpperCase()}`, '', '', '', ''];
+    const periodRow = [`Billing Period: ${getPeriodLabel()}`, '', '', '', ''];
+    const emptyRow = ['', '', '', '', ''];
+    const headerRow = ['Date', 'Time', 'Driver', 'Type', 'Amount (Rs)'];
+
+    const dataRows = clientEntries.map(e => [
+      format(parseISO(e.date), 'dd-MM-yyyy'),
+      format(parseISO(e.date), 'hh:mm a'),
+      drivers.find(d => d.id === e.driverId)?.name || 'Unknown',
+      e.type,
+      e.price
+    ]);
+
+    const totalAmount = clientEntries.reduce((sum, e) => sum + e.price, 0);
+    const totalRow = ['TOTAL', '', '', '', totalAmount];
+
+    const wsData = [
+      titleRow,
+      periodRow,
+      emptyRow,
+      headerRow,
+      ...dataRows,
+      totalRow
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet(wsData);
+
+    // 2. Apply Styles
+    const borderAll = {
+      top: { style: "thin", color: { rgb: "CCCCCC" } },
+      bottom: { style: "thin", color: { rgb: "CCCCCC" } },
+      left: { style: "thin", color: { rgb: "CCCCCC" } },
+      right: { style: "thin", color: { rgb: "CCCCCC" } }
+    };
+
+    // Title Style (Row 1)
+    ws['A1'].s = {
+      font: { bold: true, sz: 14, color: { rgb: "6B7280" } }, // Gray color, size 14, bold
+      alignment: { horizontal: "center", vertical: "center" }
+    };
+    
+    // Period Style (Row 2)
+    ws['A2'].s = {
+      font: { italic: true, sz: 11, color: { rgb: "4B5563" } },
+      alignment: { horizontal: "center", vertical: "center" }
+    };
+
+    // Merges for Title and Period
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }, // Merge A1:E1
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 4 } }  // Merge A2:E2
+    ];
+
+    const cols = ['A', 'B', 'C', 'D', 'E'];
+
+    // Header Style (Row 4)
+    cols.forEach(col => {
+      const cell = ws[`${col}4`];
+      if (cell) {
+        cell.s = {
+          font: { bold: true, color: { rgb: "FFFFFF" } },
+          fill: { fgColor: { rgb: "3B82F6" } }, // Blue background
+          alignment: { horizontal: "center", vertical: "center" },
+          border: borderAll
+        };
+      }
+    });
+
+    // Data Rows Style (Row 5 to N)
+    dataRows.forEach((row, rIdx) => {
+      const rowIndex = rIdx + 5; // 1-based index, starts at row 5
+      cols.forEach((col, cIdx) => {
+        const cell = ws[`${col}${rowIndex}`];
+        if (cell) {
+          cell.s = {
+            alignment: { horizontal: cIdx === 4 ? "right" : "center", vertical: "center" },
+            border: borderAll
+          };
+        }
+      });
+    });
+
+    // Total Row Style (Last Row)
+    const totalRowIdx = dataRows.length + 5;
+    cols.forEach((col, cIdx) => {
+      const cell = ws[`${col}${totalRowIdx}`];
+      if (cell) {
+        cell.s = {
+          font: { bold: true, sz: 12, color: { rgb: "111827" } }, // Bold total
+          fill: { fgColor: { rgb: "F3F4F6" } }, // Light gray background
+          alignment: { horizontal: cIdx === 4 ? "right" : "center", vertical: "center" },
+          border: borderAll
+        };
+      }
+    });
+    
+    // Merge TOTAL label cells
+    ws['!merges'].push({ s: { r: totalRowIdx - 1, c: 0 }, e: { r: totalRowIdx - 1, c: 3 } });
+
+    // Column Widths
+    ws['!cols'] = [
+      { wch: 15 }, // Date
+      { wch: 12 }, // Time
+      { wch: 25 }, // Driver
+      { wch: 15 }, // Type
+      { wch: 15 }, // Amount
+    ];
+
     XLSX.utils.book_append_sheet(wb, ws, "Invoice");
     XLSX.writeFile(wb, `Invoice_${client.name}_${invoiceFromDate}_to_${invoiceToDate}.xlsx`);
   };

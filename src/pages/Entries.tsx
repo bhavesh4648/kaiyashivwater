@@ -115,9 +115,12 @@ export const Entries = () => {
          entryDate.setHours(12, 0);
       }
 
+      // Remove 'count' from the payload to match the database schema
+      const { count, ...entryData } = data;
+
       addEntry({
         id: generateId(),
-        ...data,
+        ...entryData,
         date: entryDate.toISOString(),
         price: entryPrice
       });

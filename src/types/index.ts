@@ -54,6 +54,14 @@ export interface InvoiceSettings {
   ccEmails: string;
 }
 
+export interface SyncOperation {
+  id: string;
+  table: 'clients' | 'drivers' | 'entries' | 'payments' | 'tanker_sizes' | 'invoice_settings';
+  action: 'INSERT' | 'UPDATE' | 'DELETE';
+  recordId: string;
+  data?: any;
+}
+
 export interface AppState {
   clients: Client[];
   drivers: Driver[];
@@ -62,8 +70,15 @@ export interface AppState {
   tankerSizes: TankerSize[];
   invoiceSettings: InvoiceSettings;
   lastAutoInvoiceDate: string | null;
-  isLocalMode: boolean; // Added to track connection status
+  
+  // Connection & Sync State
+  isOnline: boolean;
+  isSyncing: boolean;
+  syncQueue: SyncOperation[];
+  isLoading: boolean;
+  error: string | null;
 
+  // Actions
   addClient: (client: Client) => void;
   updateClient: (id: string, data: Partial<Client>) => void;
   deleteClient: (id: string) => void;
@@ -85,9 +100,8 @@ export interface AppState {
   
   updateInvoiceSettings: (settings: InvoiceSettings) => void;
   setLastAutoInvoiceDate: (date: string) => void;
-  initializeDummyData: () => void;
-  loadData: () => Promise<void>;
-  isLoading: boolean;
-  error: string | null;
+  
+  loadData: (silent?: boolean) => Promise<void>;
+  processSyncQueue: () => Promise<void>;
   clearError: () => void;
 }

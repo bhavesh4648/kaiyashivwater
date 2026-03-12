@@ -11,11 +11,28 @@ import { useStore } from './store/useStore';
 import { X } from 'lucide-react';
 
 function App() {
-  const { loadData, isLoading, error, clearError, isLocalMode } = useStore();
+  const { loadData, processSyncQueue, isLoading, error, clearError } = useStore();
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+
+    const handleOnline = () => {
+      useStore.setState({ isOnline: true });
+      processSyncQueue(); // Trigger sync when internet returns
+    };
+    
+    const handleOffline = () => {
+      useStore.setState({ isOnline: false });
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [loadData, processSyncQueue]);
 
   if (isLoading) {
     return (
@@ -27,9 +44,8 @@ function App() {
 
   return (
     <BrowserRouter>
-      {/* Dynamic Banner: Shows Yellow for Offline Mode, Red for other errors */}
       {error && (
-        <div className={`${isLocalMode ? 'bg-yellow-500' : 'bg-red-500'} text-white px-4 py-3 text-sm font-medium shadow-sm z-50 relative flex justify-between items-center`}>
+        <div className="bg-red-500 text-white px-4 py-3 text-sm font-medium shadow-sm z-50 relative flex justify-between items-center">
           <div className="flex-1 text-center">
             {error}
           </div>

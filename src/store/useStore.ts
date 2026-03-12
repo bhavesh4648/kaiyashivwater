@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { AppState, TankerSize, InvoiceSettings } from '../types';
+import { AppState, TankerSize, InvoiceSettings, SyncOperation } from '../types';
 import { supabase } from '../lib/supabase';
+import { generateId } from '../lib/utils';
 
 const initialTankerSizes: TankerSize[] = [
   { id: 't1', name: '5000L', price: 150 },
@@ -17,7 +18,6 @@ const initialInvoiceSettings: InvoiceSettings = {
   ccEmails: '',
 };
 
-// Utility to convert camelCase (Frontend) to snake_case (Database)
 const toSnakeCase = (obj: any) => {
   if (!obj || typeof obj !== 'object') return obj;
   const newObj: any = {};
@@ -28,7 +28,6 @@ const toSnakeCase = (obj: any) => {
   return newObj;
 };
 
-// Utility to convert snake_case (Database) to camelCase (Frontend)
 const toCamelCase = (obj: any) => {
   if (!obj || typeof obj !== 'object') return obj;
   const newObj: any = {};
@@ -39,7 +38,6 @@ const toCamelCase = (obj: any) => {
   return newObj;
 };
 
-// Local Storage Helpers for Offline Fallback
 const getLocalData = () => {
   try {
     const data = localStorage.getItem('keiyashiv_local_db');
@@ -56,7 +54,8 @@ const setLocalData = (state: any) => {
       payments: state.payments,
       tankerSizes: state.tankerSizes,
       invoiceSettings: state.invoiceSettings,
-      lastAutoInvoiceDate: state.lastAutoInvoiceDate
+      lastAutoInvoiceDate: state.lastAutoInvoiceDate,
+      syncQueue: state.syncQueue // Save queue for offline persistence
     };
     localStorage.setItem('keiyashiv_local_db', JSON.stringify(dataToSave));
   } catch (e) { console.error("Local storage error", e); }
@@ -70,22 +69,96 @@ export const useStore = create<AppState>()((set, get) => ({
   tankerSizes: initialTankerSizes,
   invoiceSettings: initialInvoiceSettings,
   lastAutoInvoiceDate: null,
-  isLoading: false,
+  
+  isOnline: navigator.onLine,
+  isSyncing: false,
+  syncQueue: [],
+  isLoading: true,
   error: null,
-  isLocalMode: false,
 
   clearError: () => set({ error: null }),
 
-  loadData: async () => {
-    set({ isLoading: true, error: null });
-    try {
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-      
-      // Check if Supabase is properly configured
-      if (!supabaseUrl || supabaseUrl.includes('your-project-url') || supabaseUrl === 'https://.supabase.co') {
-         throw new Error('Supabase not configured or disconnected');
-      }
+  processSyncQueue: async () => {
+    const { syncQueue, isSyncing, isOnline } = get();
+    if (syncQueue.length === 0 || isSyncing || !isOnline) return;
 
+    set({ isSyncing: true });
+    let successCount = 0;
+    const currentQueue = [...syncQueue];
+
+    for (const op of currentQueue) {
+      try {
+        let error = null;
+        if (op.action === 'INSERT') {
+          const { error: err } = await supabase.from(op.table).insert([toSnakeCase(op.data)]);
+          error = err;
+        } else if (op.action === 'UPDATE') {
+          const { error: err } = await supabase.from(op.table).update(toSnakeCase(op.data)).eq('id', op.recordId);
+          error = err;
+        } else if (op.action === 'DELETE') {
+          const { error: err } = await supabase.from(op.table).delete().eq('id', op.recordId);
+          error = err;
+        }
+
+        if (error) {
+          // If it's a duplicate key or similar non-network error, we log and skip to avoid blocking the queue forever
+          if (error.code === '23505') {
+             console.warn(`Record already exists (${op.table}), skipping insert.`);
+          } else if (error.message.includes('Failed to fetch')) {
+             throw new Error('Network error during sync'); // Break loop, try later
+          } else {
+             console.error(`DB Sync Error on ${op.table} ${op.action}:`, error);
+          }
+        }
+        successCount++;
+      } catch (e) {
+        console.warn("Sync interrupted by network failure. Will retry later.");
+        break; // Stop processing to maintain order
+      }
+    }
+
+    // Remove successful operations
+    if (successCount > 0) {
+      set(state => {
+        const remainingQueue = state.syncQueue.slice(successCount);
+        const newState = { ...state, syncQueue: remainingQueue, isSyncing: false };
+        setLocalData(newState);
+        return newState;
+      });
+      
+      // If fully synced, refresh data silently to ensure consistency
+      if (get().syncQueue.length === 0) {
+        get().loadData(true);
+      }
+    } else {
+      set({ isSyncing: false });
+    }
+  },
+
+  loadData: async (silent = false) => {
+    if (!silent) set({ isLoading: true, error: null });
+    
+    // 1. Load local data immediately for instant UI
+    const localData = getLocalData();
+    if (localData) {
+      set({ ...localData, isLoading: false });
+    }
+
+    // 2. If offline, stop here
+    if (!navigator.onLine) {
+      set({ isOnline: false, isLoading: false });
+      return;
+    }
+
+    set({ isOnline: true });
+
+    // 3. Process any pending syncs BEFORE fetching fresh data
+    if (get().syncQueue.length > 0) {
+      await get().processSyncQueue();
+    }
+
+    // 4. Fetch fresh truth from Supabase
+    try {
       const [
         { data: clients, error: errClients },
         { data: drivers, error: errDrivers },
@@ -102,214 +175,192 @@ export const useStore = create<AppState>()((set, get) => ({
         supabase.from('invoice_settings').select('*').eq('id', 1).single(),
       ]);
 
-      // Intercept network/env variable fetch failures
       const fetchError = [errClients, errDrivers, errEntries, errPayments, errSizes, errSettings]
         .find(e => e?.message?.includes('Failed to fetch'));
         
-      if (fetchError) {
-        throw new Error('Database connection failed');
+      if (fetchError) throw new Error('Database connection failed');
+
+      let finalSizes = sizes;
+      if (!errSizes && (!sizes || sizes.length === 0)) {
+        await supabase.from('tanker_sizes').insert(initialTankerSizes.map(toSnakeCase));
+        const { data: newSizes } = await supabase.from('tanker_sizes').select('*').order('name');
+        finalSizes = newSizes;
       }
 
-      const parsedSettings = settings ? toCamelCase(settings) : initialInvoiceSettings;
+      let finalSettings = settings;
+      if (!errSettings && !settings) {
+        await supabase.from('invoice_settings').insert([{ id: 1, ...toSnakeCase(initialInvoiceSettings) }]);
+        const { data: newSettings } = await supabase.from('invoice_settings').select('*').eq('id', 1).single();
+        finalSettings = newSettings;
+      }
 
-      set({
+      const parsedSettings = finalSettings ? toCamelCase(finalSettings) : initialInvoiceSettings;
+
+      const newState = {
         clients: (clients || []).map(toCamelCase),
         drivers: (drivers || []).map(toCamelCase),
         entries: (entries || []).map(toCamelCase),
         payments: (payments || []).map(toCamelCase),
-        tankerSizes: (sizes && sizes.length > 0) ? sizes.map(toCamelCase) : initialTankerSizes,
+        tankerSizes: (finalSizes && finalSizes.length > 0) ? finalSizes.map(toCamelCase) : initialTankerSizes,
         invoiceSettings: { ...initialInvoiceSettings, ...parsedSettings },
         lastAutoInvoiceDate: parsedSettings.lastAutoInvoiceDate || null,
         isLoading: false,
-        isLocalMode: false,
         error: null
-      });
+      };
+
+      set(newState);
+      setLocalData(get()); // Save fresh data locally
     } catch (err: any) {
-      console.warn("Switching to Offline Local Mode:", err.message);
-      // Fallback to Local Storage automatically
-      const localData = getLocalData();
-      if (localData) {
-        set({ 
-          ...localData, 
-          isLocalMode: true, 
-          isLoading: false, 
-          error: null // Silently fallback without showing error banner
-        });
-      } else {
-        set({ 
-          isLocalMode: true, 
-          isLoading: false, 
-          error: null // Silently fallback without showing error banner
-        });
-      }
+      console.warn("Failed to fetch live data, relying on local cache:", err.message);
+      set({ isOnline: false, isLoading: false });
     }
   },
 
-  // --- CRUD OPERATIONS WITH OFFLINE FALLBACK ---
-
-  addClient: async (client) => {
-    if (get().isLocalMode) {
-      const newClients = [...get().clients, client];
-      set({ clients: newClients });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('clients').insert([toSnakeCase(client)]);
-    if (error) { set({ error: error.message }); } else get().loadData();
-  },
-  updateClient: async (id, data) => {
-    if (get().isLocalMode) {
-      const newClients = get().clients.map(c => c.id === id ? { ...c, ...data } : c);
-      set({ clients: newClients });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('clients').update(toSnakeCase(data)).eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
-  },
-  deleteClient: async (id) => {
-    if (get().isLocalMode) {
-      const newClients = get().clients.filter(c => c.id !== id);
-      set({ clients: newClients });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('clients').delete().eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  // --- OFFLINE-FIRST CRUD OPERATIONS ---
+  
+  _queueOperation: (op: SyncOperation) => {
+    set(state => {
+      const newState = { ...state, syncQueue: [...state.syncQueue, op] };
+      setLocalData(newState);
+      return newState;
+    });
+    get().processSyncQueue(); // Attempt sync immediately
   },
 
-  addDriver: async (driver) => {
-    if (get().isLocalMode) {
-      const newDrivers = [...get().drivers, driver];
-      set({ drivers: newDrivers });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('drivers').insert([toSnakeCase(driver)]);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  addClient: (client) => {
+    set(state => {
+      const newState = { ...state, clients: [...state.clients, client] };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'clients', action: 'INSERT', recordId: client.id, data: client });
   },
-  updateDriver: async (id, data) => {
-    if (get().isLocalMode) {
-      const newDrivers = get().drivers.map(d => d.id === id ? { ...d, ...data } : d);
-      set({ drivers: newDrivers });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('drivers').update(toSnakeCase(data)).eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  updateClient: (id, data) => {
+    set(state => {
+      const newState = { ...state, clients: state.clients.map(c => c.id === id ? { ...c, ...data } : c) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'clients', action: 'UPDATE', recordId: id, data });
   },
-  deleteDriver: async (id) => {
-    if (get().isLocalMode) {
-      const newDrivers = get().drivers.filter(d => d.id !== id);
-      set({ drivers: newDrivers });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('drivers').delete().eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  deleteClient: (id) => {
+    set(state => {
+      const newState = { ...state, clients: state.clients.filter(c => c.id !== id) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'clients', action: 'DELETE', recordId: id });
   },
 
-  addEntry: async (entry) => {
-    if (get().isLocalMode) {
-      const newEntries = [entry, ...get().entries];
-      set({ entries: newEntries });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('entries').insert([toSnakeCase(entry)]);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  addDriver: (driver) => {
+    set(state => {
+      const newState = { ...state, drivers: [...state.drivers, driver] };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'drivers', action: 'INSERT', recordId: driver.id, data: driver });
   },
-  addBulkEntries: async (newEntries) => {
-    if (get().isLocalMode) {
-      const updatedEntries = [...newEntries, ...get().entries];
-      set({ entries: updatedEntries });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('entries').insert(newEntries.map(toSnakeCase));
-    if (error) { set({ error: error.message }); } else get().loadData();
+  updateDriver: (id, data) => {
+    set(state => {
+      const newState = { ...state, drivers: state.drivers.map(d => d.id === id ? { ...d, ...data } : d) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'drivers', action: 'UPDATE', recordId: id, data });
   },
-  deleteEntry: async (id) => {
-    if (get().isLocalMode) {
-      const newEntries = get().entries.filter(e => e.id !== id);
-      set({ entries: newEntries });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('entries').delete().eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  deleteDriver: (id) => {
+    set(state => {
+      const newState = { ...state, drivers: state.drivers.filter(d => d.id !== id) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'drivers', action: 'DELETE', recordId: id });
   },
 
-  addPayment: async (payment) => {
-    if (get().isLocalMode) {
-      const newPayments = [payment, ...get().payments];
-      set({ payments: newPayments });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('payments').insert([toSnakeCase(payment)]);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  addEntry: (entry) => {
+    set(state => {
+      const newState = { ...state, entries: [entry, ...state.entries] };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'entries', action: 'INSERT', recordId: entry.id, data: entry });
   },
-  deletePayment: async (id) => {
-    if (get().isLocalMode) {
-      const newPayments = get().payments.filter(p => p.id !== id);
-      set({ payments: newPayments });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('payments').delete().eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  addBulkEntries: (newEntries) => {
+    set(state => {
+      const newState = { ...state, entries: [...newEntries, ...state.entries] };
+      setLocalData(newState);
+      return newState;
+    });
+    // Queue each entry individually for robust syncing
+    newEntries.forEach(entry => {
+      get()._queueOperation({ id: generateId(), table: 'entries', action: 'INSERT', recordId: entry.id, data: entry });
+    });
   },
-
-  addTankerSize: async (size) => {
-    if (get().isLocalMode) {
-      const newSizes = [...get().tankerSizes, size];
-      set({ tankerSizes: newSizes });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('tanker_sizes').insert([toSnakeCase(size)]);
-    if (error) { set({ error: error.message }); } else get().loadData();
-  },
-  updateTankerSize: async (id, size) => {
-    if (get().isLocalMode) {
-      const newSizes = get().tankerSizes.map(s => s.id === id ? { ...s, ...size } : s);
-      set({ tankerSizes: newSizes });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('tanker_sizes').update(toSnakeCase(size)).eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
-  },
-  deleteTankerSize: async (id) => {
-    if (get().isLocalMode) {
-      const newSizes = get().tankerSizes.filter(s => s.id !== id);
-      set({ tankerSizes: newSizes });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('tanker_sizes').delete().eq('id', id);
-    if (error) { set({ error: error.message }); } else get().loadData();
+  deleteEntry: (id) => {
+    set(state => {
+      const newState = { ...state, entries: state.entries.filter(e => e.id !== id) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'entries', action: 'DELETE', recordId: id });
   },
 
-  updateInvoiceSettings: async (settings) => {
-    if (get().isLocalMode) {
-      set({ invoiceSettings: { ...get().invoiceSettings, ...settings } });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('invoice_settings').upsert({ id: 1, ...toSnakeCase(settings) });
-    if (error) { set({ error: error.message }); } else get().loadData();
+  addPayment: (payment) => {
+    set(state => {
+      const newState = { ...state, payments: [payment, ...state.payments] };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'payments', action: 'INSERT', recordId: payment.id, data: payment });
   },
-  setLastAutoInvoiceDate: async (date) => {
-    if (get().isLocalMode) {
-      set({ lastAutoInvoiceDate: date });
-      setLocalData(get());
-      return;
-    }
-    const { error } = await supabase.from('invoice_settings').upsert({ id: 1, last_auto_invoice_date: date });
-    if (error) { set({ error: error.message }); } else get().loadData();
+  deletePayment: (id) => {
+    set(state => {
+      const newState = { ...state, payments: state.payments.filter(p => p.id !== id) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'payments', action: 'DELETE', recordId: id });
   },
 
-  initializeDummyData: () => {}
+  addTankerSize: (size) => {
+    set(state => {
+      const newState = { ...state, tankerSizes: [...state.tankerSizes, size] };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'tanker_sizes', action: 'INSERT', recordId: size.id, data: size });
+  },
+  updateTankerSize: (id, size) => {
+    set(state => {
+      const newState = { ...state, tankerSizes: state.tankerSizes.map(s => s.id === id ? { ...s, ...size } : s) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'tanker_sizes', action: 'UPDATE', recordId: id, data: size });
+  },
+  deleteTankerSize: (id) => {
+    set(state => {
+      const newState = { ...state, tankerSizes: state.tankerSizes.filter(s => s.id !== id) };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'tanker_sizes', action: 'DELETE', recordId: id });
+  },
+
+  updateInvoiceSettings: (settings) => {
+    set(state => {
+      const newState = { ...state, invoiceSettings: { ...state.invoiceSettings, ...settings } };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'invoice_settings', action: 'UPDATE', recordId: '1', data: { id: 1, ...settings } });
+  },
+  setLastAutoInvoiceDate: (date) => {
+    set(state => {
+      const newState = { ...state, lastAutoInvoiceDate: date };
+      setLocalData(newState);
+      return newState;
+    });
+    get()._queueOperation({ id: generateId(), table: 'invoice_settings', action: 'UPDATE', recordId: '1', data: { id: 1, last_auto_invoice_date: date } });
+  },
 }));
