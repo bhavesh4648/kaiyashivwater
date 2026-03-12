@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useStore } from '../store/useStore';
 import { formatCurrency } from '../lib/utils';
-import { FileDown, Send, MessageCircle, Mail, FileText, Calendar } from 'lucide-react';
+import { FileDown, Send, MessageCircle, Mail, FileText, Calendar, List } from 'lucide-react';
 import { format, isSameDay, parseISO, isWithinInterval, startOfDay, endOfDay } from 'date-fns';
 import * as XLSX from 'xlsx-js-style';
 import { generateInvoicePDF } from '../lib/pdfGenerator';
@@ -12,11 +12,16 @@ export const Reports = () => {
   // Daily Report State
   const [reportDate, setReportDate] = useState(new Date().toISOString().split('T')[0]);
   
+  // Date-wise Report State
+  const [dateWiseFrom, setDateWiseFrom] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]);
+  const [dateWiseTo, setDateWiseTo] = useState(new Date().toISOString().split('T')[0]);
+  const [dateWiseClient, setDateWiseClient] = useState('');
+
   // Custom Range Invoice State
   const [invoiceFromDate, setInvoiceFromDate] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]);
   const [invoiceToDate, setInvoiceToDate] = useState(new Date().toISOString().split('T')[0]);
 
-  // Daily Report Logic
+  // --- 1. Daily Report Logic ---
   const dailyEntries = entries.filter(e => isSameDay(parseISO(e.date), parseISO(reportDate)));
   
   const generateDailySummary = () => {
@@ -49,7 +54,79 @@ export const Reports = () => {
     window.open(`mailto:?subject=${subject}&body=${body}`, '_blank');
   };
 
-  // Custom Range Invoice Logic
+  // --- 2. Date-wise Trip Report Logic ---
+  const groupedData = useMemo(() => {
+    const start = startOfDay(parseISO(dateWiseFrom));
+    const end = endOfDay(parseISO(dateWiseTo));
+
+    const filtered = entries.filter(e => {
+      const d = parseISO(e.date);
+      const inRange = d >= start && d <= end;
+      const matchClient = dateWiseClient ? e.clientId === dateWiseClient : true;
+      return inRange && matchClient;
+    });
+
+    const groups: Record<string, { date: string, dateObj: Date, clientId: string, driverId: string, type: string, count: number, rate: number, total: number }> = {};
+
+    filtered.forEach(e => {
+      const dateStr = format(parseISO(e.date), 'dd-MM-yyyy');
+      const key = `${dateStr}_${e.clientId}_${e.driverId}_${e.type}`;
+
+      if (!groups[key]) {
+        groups[key] = {
+          date: dateStr,
+          dateObj: parseISO(e.date),
+          clientId: e.clientId,
+          driverId: e.driverId,
+          type: e.type,
+          count: 0,
+          rate: e.price,
+          total: 0
+        };
+      }
+      groups[key].count += 1;
+      groups[key].total += e.price;
+    });
+
+    // Changed to Ascending Order (a - b)
+    return Object.values(groups).sort((a, b) => a.dateObj.getTime() - b.dateObj.getTime());
+  }, [entries, dateWiseFrom, dateWiseTo, dateWiseClient]);
+
+  const handleExportDateWiseExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const headerRow = ['Date', 'Client', 'Driver', 'Type', 'Trips', 'Rate (Rs)', 'Total Amount (Rs)'];
+    
+    const dataRows = groupedData.map(g => [
+      g.date,
+      clients.find(c => c.id === g.clientId)?.name || 'Unknown',
+      drivers.find(d => d.id === g.driverId)?.name || 'Unknown',
+      g.type,
+      g.count,
+      g.rate,
+      g.total
+    ]);
+
+    const grandTotal = groupedData.reduce((sum, g) => sum + g.total, 0);
+    const totalTrips = groupedData.reduce((sum, g) => sum + g.count, 0);
+    dataRows.push(['TOTAL', '', '', '', totalTrips, '', grandTotal]);
+
+    const ws = XLSX.utils.aoa_to_sheet([headerRow, ...dataRows]);
+
+    // Basic styling for Excel
+    const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+    cols.forEach(col => {
+      if(ws[`${col}1`]) {
+        ws[`${col}1`].s = { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "3B82F6" } } };
+      }
+    });
+
+    ws['!cols'] = [{ wch: 15 }, { wch: 20 }, { wch: 20 }, { wch: 15 }, { wch: 10 }, { wch: 15 }, { wch: 15 }];
+
+    XLSX.utils.book_append_sheet(wb, ws, "Date-wise Report");
+    XLSX.writeFile(wb, `Date_Wise_Report_${dateWiseFrom}_to_${dateWiseTo}.xlsx`);
+  };
+
+  // --- 3. Custom Range Invoice Logic ---
   const getClientRangeData = (clientId: string) => {
     const start = startOfDay(parseISO(invoiceFromDate));
     const end = endOfDay(parseISO(invoiceToDate));
@@ -71,7 +148,6 @@ export const Reports = () => {
 
     const wb = XLSX.utils.book_new();
 
-    // 1. Define Data Rows
     const titleRow = [`INVOICE - ${client.name.toUpperCase()}`, '', '', '', ''];
     const periodRow = [`Billing Period: ${getPeriodLabel()}`, '', '', '', ''];
     const emptyRow = ['', '', '', '', ''];
@@ -88,18 +164,9 @@ export const Reports = () => {
     const totalAmount = clientEntries.reduce((sum, e) => sum + e.price, 0);
     const totalRow = ['TOTAL', '', '', '', totalAmount];
 
-    const wsData = [
-      titleRow,
-      periodRow,
-      emptyRow,
-      headerRow,
-      ...dataRows,
-      totalRow
-    ];
-
+    const wsData = [titleRow, periodRow, emptyRow, headerRow, ...dataRows, totalRow];
     const ws = XLSX.utils.aoa_to_sheet(wsData);
 
-    // 2. Apply Styles
     const borderAll = {
       top: { style: "thin", color: { rgb: "CCCCCC" } },
       bottom: { style: "thin", color: { rgb: "CCCCCC" } },
@@ -107,78 +174,39 @@ export const Reports = () => {
       right: { style: "thin", color: { rgb: "CCCCCC" } }
     };
 
-    // Title Style (Row 1)
-    ws['A1'].s = {
-      font: { bold: true, sz: 14, color: { rgb: "6B7280" } }, // Gray color, size 14, bold
-      alignment: { horizontal: "center", vertical: "center" }
-    };
-    
-    // Period Style (Row 2)
-    ws['A2'].s = {
-      font: { italic: true, sz: 11, color: { rgb: "4B5563" } },
-      alignment: { horizontal: "center", vertical: "center" }
-    };
+    ws['A1'].s = { font: { bold: true, sz: 14, color: { rgb: "6B7280" } }, alignment: { horizontal: "center", vertical: "center" } };
+    ws['A2'].s = { font: { italic: true, sz: 11, color: { rgb: "4B5563" } }, alignment: { horizontal: "center", vertical: "center" } };
 
-    // Merges for Title and Period
     ws['!merges'] = [
-      { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }, // Merge A1:E1
-      { s: { r: 1, c: 0 }, e: { r: 1, c: 4 } }  // Merge A2:E2
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 4 } }
     ];
 
     const cols = ['A', 'B', 'C', 'D', 'E'];
-
-    // Header Style (Row 4)
     cols.forEach(col => {
-      const cell = ws[`${col}4`];
-      if (cell) {
-        cell.s = {
-          font: { bold: true, color: { rgb: "FFFFFF" } },
-          fill: { fgColor: { rgb: "3B82F6" } }, // Blue background
-          alignment: { horizontal: "center", vertical: "center" },
-          border: borderAll
-        };
+      if(ws[`${col}4`]) {
+        ws[`${col}4`].s = { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "3B82F6" } }, alignment: { horizontal: "center", vertical: "center" }, border: borderAll };
       }
     });
 
-    // Data Rows Style (Row 5 to N)
     dataRows.forEach((row, rIdx) => {
-      const rowIndex = rIdx + 5; // 1-based index, starts at row 5
+      const rowIndex = rIdx + 5;
       cols.forEach((col, cIdx) => {
-        const cell = ws[`${col}${rowIndex}`];
-        if (cell) {
-          cell.s = {
-            alignment: { horizontal: cIdx === 4 ? "right" : "center", vertical: "center" },
-            border: borderAll
-          };
+        if(ws[`${col}${rowIndex}`]) {
+          ws[`${col}${rowIndex}`].s = { alignment: { horizontal: cIdx === 4 ? "right" : "center", vertical: "center" }, border: borderAll };
         }
       });
     });
 
-    // Total Row Style (Last Row)
     const totalRowIdx = dataRows.length + 5;
     cols.forEach((col, cIdx) => {
-      const cell = ws[`${col}${totalRowIdx}`];
-      if (cell) {
-        cell.s = {
-          font: { bold: true, sz: 12, color: { rgb: "111827" } }, // Bold total
-          fill: { fgColor: { rgb: "F3F4F6" } }, // Light gray background
-          alignment: { horizontal: cIdx === 4 ? "right" : "center", vertical: "center" },
-          border: borderAll
-        };
+      if(ws[`${col}${totalRowIdx}`]) {
+        ws[`${col}${totalRowIdx}`].s = { font: { bold: true, sz: 12, color: { rgb: "111827" } }, fill: { fgColor: { rgb: "F3F4F6" } }, alignment: { horizontal: cIdx === 4 ? "right" : "center", vertical: "center" }, border: borderAll };
       }
     });
     
-    // Merge TOTAL label cells
     ws['!merges'].push({ s: { r: totalRowIdx - 1, c: 0 }, e: { r: totalRowIdx - 1, c: 3 } });
-
-    // Column Widths
-    ws['!cols'] = [
-      { wch: 15 }, // Date
-      { wch: 12 }, // Time
-      { wch: 25 }, // Driver
-      { wch: 15 }, // Type
-      { wch: 15 }, // Amount
-    ];
+    ws['!cols'] = [{ wch: 15 }, { wch: 12 }, { wch: 25 }, { wch: 15 }, { wch: 15 }];
 
     XLSX.utils.book_append_sheet(wb, ws, "Invoice");
     XLSX.writeFile(wb, `Invoice_${client.name}_${invoiceFromDate}_to_${invoiceToDate}.xlsx`);
@@ -204,7 +232,7 @@ export const Reports = () => {
 
   return (
     <div className="space-y-8">
-      {/* Daily Report Section */}
+      {/* 1. Daily Report Section */}
       <section className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
           <div>
@@ -231,7 +259,102 @@ export const Reports = () => {
         </div>
       </section>
 
-      {/* Custom Range Invoice Section */}
+      {/* 2. NEW: Date-wise Trip Report Section */}
+      <section className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <List className="w-5 h-5 text-blue-600" /> Date-wise Trip Report
+            </h2>
+            <p className="text-gray-500 text-sm">Detailed breakdown of trips grouped by date, driver, and type.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 bg-gray-50 p-2 rounded-lg border border-gray-200">
+             <select
+               value={dateWiseClient}
+               onChange={(e) => setDateWiseClient(e.target.value)}
+               className="border rounded p-1.5 text-sm bg-white"
+             >
+               <option value="">All Clients</option>
+               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+             </select>
+             <div className="flex items-center gap-2">
+               <input
+                 type="date"
+                 value={dateWiseFrom}
+                 onChange={(e) => setDateWiseFrom(e.target.value)}
+                 className="border rounded p-1.5 text-sm bg-white"
+               />
+               <span className="text-gray-400 text-sm">to</span>
+               <input
+                 type="date"
+                 value={dateWiseTo}
+                 onChange={(e) => setDateWiseTo(e.target.value)}
+                 className="border rounded p-1.5 text-sm bg-white"
+               />
+             </div>
+             <button
+               onClick={handleExportDateWiseExcel}
+               className="p-1.5 bg-green-50 text-green-600 hover:bg-green-100 rounded border border-green-200 flex items-center gap-1 text-sm font-medium px-3"
+               title="Download Excel"
+             >
+               <FileDown className="w-4 h-4" /> Export
+             </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto max-h-[400px] overflow-y-auto border rounded-lg">
+          <table className="w-full text-left text-sm whitespace-nowrap">
+            <thead className="bg-gray-50 text-gray-500 sticky top-0 shadow-sm">
+              <tr>
+                <th className="px-4 py-3 font-medium">Date</th>
+                {!dateWiseClient && <th className="px-4 py-3 font-medium">Client</th>}
+                <th className="px-4 py-3 font-medium">Driver</th>
+                <th className="px-4 py-3 font-medium">Type</th>
+                <th className="px-4 py-3 font-medium">Calculation</th>
+                <th className="px-4 py-3 font-medium">Total Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {groupedData.map((g, idx) => {
+                const client = clients.find(c => c.id === g.clientId);
+                const driver = drivers.find(d => d.id === g.driverId);
+                return (
+                  <tr key={idx} className="hover:bg-gray-50">
+                    <td className="px-4 py-3 text-gray-900 font-medium">{g.date}</td>
+                    {!dateWiseClient && <td className="px-4 py-3 text-gray-600">{client?.name || 'Unknown'}</td>}
+                    <td className="px-4 py-3 text-gray-600">{driver?.name || 'Unknown'}</td>
+                    <td className="px-4 py-3">
+                      <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded text-xs font-medium">{g.type}</span>
+                    </td>
+                    <td className="px-4 py-3 text-gray-600">
+                      {g.count} trips × {formatCurrency(g.rate)}
+                    </td>
+                    <td className="px-4 py-3 font-bold text-gray-900">{formatCurrency(g.total)}</td>
+                  </tr>
+                );
+              })}
+              {groupedData.length === 0 && (
+                <tr>
+                  <td colSpan={dateWiseClient ? 5 : 6} className="px-4 py-8 text-center text-gray-500">
+                    No trips found for the selected criteria.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+            {groupedData.length > 0 && (
+              <tfoot className="bg-gray-50 font-bold sticky bottom-0 shadow-[0_-1px_2px_rgba(0,0,0,0.05)]">
+                <tr>
+                  <td className="px-4 py-3 text-gray-900" colSpan={!dateWiseClient ? 4 : 3}>GRAND TOTAL</td>
+                  <td className="px-4 py-3 text-blue-600">{groupedData.reduce((sum, g) => sum + g.count, 0)} Trips</td>
+                  <td className="px-4 py-3 text-green-600">{formatCurrency(groupedData.reduce((sum, g) => sum + g.total, 0))}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </section>
+
+      {/* 3. Custom Range Invoice Section */}
       <section className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
           <div>
@@ -245,7 +368,7 @@ export const Reports = () => {
                  type="date" 
                  value={invoiceFromDate} 
                  onChange={(e) => setInvoiceFromDate(e.target.value)} 
-                 className="border rounded p-1.5 text-sm"
+                 className="border rounded p-1.5 text-sm bg-white"
                  title="From Date"
                />
                <span className="text-gray-400 text-sm">to</span>
@@ -253,7 +376,7 @@ export const Reports = () => {
                  type="date" 
                  value={invoiceToDate} 
                  onChange={(e) => setInvoiceToDate(e.target.value)} 
-                 className="border rounded p-1.5 text-sm"
+                 className="border rounded p-1.5 text-sm bg-white"
                  title="To Date"
                />
              </div>
